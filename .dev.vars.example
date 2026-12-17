@@ -1,0 +1,5 @@
+# Salin file ini menjadi .dev.vars untuk development lokal (jangan di-commit).
+# Untuk production, set dengan: npx wrangler secret put RAPIDAPI_PROXY_SECRET
+RAPIDAPI_PROXY_SECRET=your-rapidapi-proxy-secret
+# Di dev mode validasi header proxy secret di-skip.
+ENVIRONMENT=development

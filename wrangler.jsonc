@@ -1,0 +1,17 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "worker-mail-checker",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-17",
+  "minify": true,
+  "observability": {
+    "enabled": true
+  },
+  // Variabel non-rahasia. Untuk secret gunakan `wrangler secret put` atau file .dev.vars saat development.
+  "vars": {
+    "APP_NAME": "worker-mail-checker",
+    // "production" mengaktifkan validasi x-rapidapi-proxy-secret.
+    // Script `npm run dev` meng-override ke "development" saat lokal.
+    "ENVIRONMENT": "production"
+  }
+}
