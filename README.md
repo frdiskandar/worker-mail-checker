@@ -14,8 +14,25 @@ yang otomatis dinormalisasi ke root domain.
 | `GET /v1/domain/rdap` | Informasi registrasi domain via RDAP (IANA bootstrap) yang dinormalisasi |
 | `GET /v1/domain/tech-stack` | Deteksi CDN/WAF, hosting, CMS/framework, analytics + title/favicon/SSL |
 | `GET /v1/domain/enrich` | Gabungan ketiga lookup di atas secara paralel (partial-success) |
+| `GET /dock` | Website dokumentasi API (dirender dari file Markdown di `docs/`) |
 | `GET /health` | Health check |
 | `GET /` | Info API |
+
+### Dokumentasi API
+
+Dokumentasi setiap endpoint utama tersedia sebagai file Markdown berbahasa Inggris di folder `docs/`
+(`index.md`, `email-intel.md`, `rdap.md`, `tech-stack.md`, `enrich.md`) dan ditampilkan
+sebagai website bertema gelap dengan satu halaman per endpoint:
+
+- `GET /dock` — Overview
+- `GET /dock/email-intel` — Email & DNS Intelligence
+- `GET /dock/rdap` — RDAP Domain Lookup
+- `GET /dock/tech-stack` — Website Tech Stack
+- `GET /dock/enrich` — Domain Enrichment
+
+Sumber Markdown mentah dapat diakses di `GET /dock/<nama>.md`, misalnya `GET /dock/email-intel.md`.
+`GET /docs` redirect ke `/dock`. Endpoint dokumentasi berada di luar `/v1/*` sehingga tidak
+memerlukan header RapidAPI proxy secret.
 
 ### 1. Email & DNS Intelligence
 
@@ -178,7 +195,9 @@ src/
 ├── middleware/
 │   └── rapidapi.ts           # Validasi x-rapidapi-proxy-secret (production only)
 ├── routes/
-│   └── v1.ts                 # Route /v1/domain/*
+│   ├── v1.ts                 # Route /v1/domain/*
+│   └── docs.ts               # Website dokumentasi /dock (render Markdown)
+├── md.d.ts                   # Deklarasi modul impor *.md
 └── lib/
     ├── errors.ts             # AppError & serialisasi error
     ├── validation.ts         # Zod schemas, normalisasi domain, cek IP SSRF
@@ -188,4 +207,10 @@ src/
     ├── email-intel.ts        # Logic email & DNS intelligence
     ├── rdap.ts               # Logic RDAP + normalisasi
     └── tech-stack.ts         # Fetch aman + deteksi teknologi + info SSL
+docs/
+├── index.md                  # Overview, auth, format error
+├── email-intel.md
+├── rdap.md
+├── tech-stack.md
+└── enrich.md
 ```

@@ -1,0 +1,1423 @@
+openapi: 3.0.3
+info:
+  title: Domain Intelligence API
+  version: 1.0.0
+  description: |
+    Domain Intelligence API exposes four main endpoints:
+
+    - **Email & DNS Intelligence** — detects the mail provider from MX, SPF include
+      chains, TXT records, and DKIM selectors; parses SPF and DMARC; filters wildcard
+      DNS; and returns deliverability and risk scores.
+    - **RDAP** — looks up domain registration data through the IANA RDAP bootstrap
+      and normalizes the response across TLDs.
+    - **Tech Stack** — fetches a website with a lightweight HTTP GET and detects
+      CDN/WAF, hosting, CMS/framework, and analytics tools from headers, cookies,
+      CNAME records, and HTML.
+    - **Enrich** — runs all three lookups in parallel and returns partial results
+      when one lookup fails.
+
+    The `domain` parameter accepts a bare domain, subdomain, full URL
+    (`https://www.example.com/about`), or email address (`user@example.com`).
+    Input is normalized to the registrable root domain. Private and local IP
+    addresses are blocked.
+
+    All responses use a consistent envelope: `{ "success": true, "data": ... }`
+    on success and `{ "success": false, "error": { "code", "message", "details?" } }`
+    on failure.
+  contact:
+    name: worker-mail-checker
+  license:
+    name: Proprietary
+
+servers:
+  - url: https://worker-mail-checker.{subdomain}.workers.dev
+    description: Cloudflare Workers production deployment
+    variables:
+      subdomain:
+        default: your-subdomain
+        description: Your Cloudflare Workers subdomain.
+  - url: http://localhost:8787
+    description: Local development server
+
+security:
+  - RapidApiProxySecret: []
+
+tags:
+  - name: Email & DNS
+    description: Mail provider detection, SPF, DMARC, DKIM, MX, and deliverability.
+  - name: RDAP
+    description: Domain registration data through the IANA RDAP bootstrap.
+  - name: Tech Stack
+    description: Website technology, hosting, CDN, SSL, and HSTS detection.
+  - name: Enrichment
+    description: Combined lookups with partial-success handling.
+
+paths:
+  /v1/domain/email-intel:
+    get:
+      tags:
+        - Email & DNS
+      summary: Email and DNS intelligence
+      description: |
+        Analyzes a domain's email setup. Detects the mail provider from MX hosts,
+        recursive SPF include chains, TXT verification records, and DKIM selectors.
+        Parses SPF policy, DMARC policy, and DKIM records while filtering wildcard
+        DNS responses that would otherwise produce false positives.
+
+        Returns MX details (`mx_host`, `mx_ip`, `mx_info`), email forwarder
+        detection, deliverability score, and a 0–100 risk score. `last_changed_at`
+        comes from RDAP and is `null` when the TLD has no RDAP service or the
+        lookup fails.
+      operationId: getEmailIntel
+      parameters:
+        - $ref: '#/components/parameters/Domain'
+        - $ref: '#/components/parameters/DkimSelector'
+      responses:
+        '200':
+          description: Email and DNS analysis.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmailIntelResponse'
+              example:
+                success: true
+                data:
+                  input: resend.com
+                  domain: resend.com
+                  wildcard_dns: false
+                  is_free_provider: false
+                  is_disposable: false
+                  email_forwarder: false
+                  risk: 0
+                  has_valid_mx: true
+                  is_deliverable_ready: true
+                  deliverability_score: 95
+                  deliverability_issues: []
+                  mx_host: aspmx.l.google.com
+                  mx_ip: 142.250.4.27
+                  mx_info: 'Using MX pointer aspmx.l.google.com from DNS with priority: 1'
+                  last_changed_at: '2026-07-19T22:49:55.000Z'
+                  provider:
+                    primary: Google Workspace
+                    confidence: high
+                    detected:
+                      - name: Google Workspace
+                        confidence: high
+                        score: 105
+                        evidence:
+                          - 'mx: aspmx.l.google.com'
+                          - 'spf include: _spf.google.com'
+                          - 'dkim selector: google'
+                      - name: Resend
+                        confidence: medium
+                        score: 30
+                        evidence:
+                          - 'dkim selector: resend'
+                  mx:
+                    records:
+                      - priority: 1
+                        host: aspmx.l.google.com
+                      - priority: 5
+                        host: alt1.aspmx.l.google.com
+                    null_mx: false
+                  spf:
+                    present: true
+                    raw: 'v=spf1 include:_spf.google.com ~all'
+                    valid: true
+                    policy: '~all'
+                    includes:
+                      - _spf.google.com
+                    redirect: null
+                    lookup_count: 1
+                    include_chain:
+                      - domain: _spf.google.com
+                        status: ok
+                        policy: '~all'
+                        includes: []
+                    issues: []
+                  dmarc:
+                    present: true
+                    raw: 'v=DMARC1; p=reject;'
+                    valid: true
+                    policy: reject
+                    subdomain_policy: null
+                    pct: null
+                    rua: []
+                    ruf: []
+                    issues: []
+                  dkim:
+                    found: true
+                    selectors_checked:
+                      - google
+                      - selector1
+                      - resend
+                      - pm
+                    selectors_found:
+                      - selector: resend
+                        record: 'p=MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDD...IDAQAB'
+                        key_present: true
+                        cname_targets: []
+                      - selector: google
+                        record: 'v=DKIM1; k=rsa; p=MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQCR...IDAQAB'
+                        key_present: true
+                        cname_targets: []
+                    wildcard_filtered_selectors: []
+                  txt_records:
+                    - 'v=spf1 include:_spf.google.com ~all'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+
+  /v1/domain/rdap:
+    get:
+      tags:
+        - RDAP
+      summary: RDAP domain lookup
+      description: |
+        Looks up domain registration data through the IANA RDAP bootstrap and
+        normalizes registry responses into the same fields across TLDs: registrar,
+        registration/update/expiry dates, domain age, days until expiry,
+        nameservers, DNSSEC status, and normalized status flags.
+
+        `is_newly_registered` is `true` when the domain is younger than 30 days.
+        `is_expiring_soon` is `true` when 0–30 days remain before expiry.
+        TLDs without an RDAP service return `422 RDAP_UNSUPPORTED_TLD`.
+      operationId: getRdap
+      parameters:
+        - $ref: '#/components/parameters/Domain'
+      responses:
+        '200':
+          description: Normalized RDAP registration data.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RdapResponse'
+              example:
+                success: true
+                data:
+                  input: example.id
+                  domain: example.id
+                  tld: id
+                  rdap_server: 'https://rdap.pandi.id/rdap/'
+                  handle: 21848392_DOMAIN_ID-ID
+                  registrar: PT Jagoan Hosting Indonesia
+                  created_at: '2026-05-07T14:26:24.000Z'
+                  updated_at: '2026-05-07T14:40:40.000Z'
+                  expires_at: '2027-05-07T23:59:59.000Z'
+                  domain_age_days: 223
+                  days_until_expiry: 142
+                  nameservers:
+                    - mitch.ns.cloudflare.com
+                    - nicole.ns.cloudflare.com
+                  dnssec_enabled: false
+                  status_flags:
+                    - active
+                  is_newly_registered: false
+                  is_expiring_soon: false
+                  is_expired: false
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+
+  /v1/domain/tech-stack:
+    get:
+      tags:
+        - Tech Stack
+      summary: Website tech stack detection
+      description: |
+        Fetches a website with a lightweight HTTP GET (no headless browser) and
+        detects technologies from response headers, cookie names, DNS CNAME chains,
+        and HTML patterns. Total fetch budget is about 4.2 seconds; the HTML body
+        is capped at 300 KB.
+
+        Detected categories: CDN/WAF, hosting platform, CMS/framework, and
+        analytics/marketing. The response also includes HTTP status, final URL,
+        redirect chain, title, favicon, HSTS settings, and SSL certificate metadata
+        from CertSpotter CT logs when available (`certificate` is `null` otherwise).
+
+        Redirects are followed manually up to 5 hops. Every hop must use HTTP/HTTPS
+        on port 80/443 and is re-resolved to block private or reserved IPs.
+      operationId: getTechStack
+      parameters:
+        - $ref: '#/components/parameters/Domain'
+      responses:
+        '200':
+          description: Website technology and SSL metadata.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TechStackResponse'
+              example:
+                success: true
+                data:
+                  input: vercel.com
+                  domain: vercel.com
+                  http_status: 200
+                  final_url: 'https://vercel.com/'
+                  redirect_chain:
+                    - 'https://vercel.com/'
+                  title: Agentic Infrastructure - Vercel
+                  favicon: 'https://assets.vercel.com/image/upload/q_auto/front/favicon/vercel/favicon.ico'
+                  meta_generator: null
+                  content_type: 'text/html; charset=utf-8'
+                  html_truncated: true
+                  cname_chain: []
+                  ssl:
+                    https_reachable: true
+                    final_protocol: https
+                    hsts: true
+                    hsts_max_age: 31536000
+                    hsts_include_subdomains: true
+                    hsts_preload: true
+                    certificate:
+                      issuer: Let's Encrypt
+                      issuer_dn: "C=US, O=Let's Encrypt, CN=YR1"
+                      san:
+                        - '*.vercel.com'
+                        - vercel.com
+                      not_before: '2026-11-27T03:47:20.000Z'
+                      not_after: '2027-02-25T03:47:19.000Z'
+                      days_until_expiry: 71
+                      revoked: false
+                      source: certspotter_ct
+                  technologies:
+                    cdn_waf: []
+                    hosting_platform:
+                      - Vercel
+                    cms_framework:
+                      - Next.js
+                    analytics_marketing: []
+                  evidence:
+                    Vercel:
+                      - 'header: x-vercel-id'
+                      - 'header: x-vercel-cache'
+                      - 'header: server'
+                    Next.js:
+                      - 'header: x-powered-by'
+                      - 'header: x-nextjs-prerender'
+                      - 'header: x-nextjs-stale-time'
+                      - 'html: /_next/static/'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+
+  /v1/domain/enrich:
+    get:
+      tags:
+        - Enrichment
+      summary: Combined domain enrichment
+      description: |
+        Runs the email-intel, RDAP, and tech-stack lookups in parallel. If one or
+        two lookups fail, the response is still HTTP 200 with the successful data;
+        failed lookups are `null` and their errors appear in `partial_errors`.
+
+        If all three lookups fail, the endpoint returns HTTP 502 (or 504 when every
+        failure was a timeout) with code `ALL_LOOKUPS_FAILED` and per-lookup details
+        inside `error.details`.
+      operationId: getDomainEnrichment
+      parameters:
+        - $ref: '#/components/parameters/Domain'
+      responses:
+        '200':
+          description: Combined lookup results, possibly with partial errors.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnrichResponse'
+              example:
+                success: true
+                data:
+                  input: example.com
+                  domain: example.com
+                  email_intel:
+                    domain: example.com
+                    wildcard_dns: true
+                    is_free_provider: false
+                    is_disposable: false
+                    email_forwarder: false
+                    risk: 45
+                    has_valid_mx: false
+                    is_deliverable_ready: false
+                    deliverability_score: 50
+                    deliverability_issues:
+                      - Domain publishes a null MX (does not accept email)
+                      - No DKIM record found on common selectors
+                    mx_host: null
+                    mx_ip: null
+                    mx_info: null
+                    last_changed_at: '2026-08-14T08:01:43.000Z'
+                    provider:
+                      primary: null
+                      confidence: null
+                      detected: []
+                    mx:
+                      records: []
+                      null_mx: true
+                    spf:
+                      present: true
+                      raw: 'v=spf1 -all'
+                      valid: true
+                      policy: '-all'
+                      includes: []
+                      redirect: null
+                      lookup_count: 0
+                      include_chain: []
+                      issues: []
+                    dmarc:
+                      present: true
+                      raw: 'v=DMARC1;p=reject;sp=reject;adkim=s;aspf=s'
+                      valid: true
+                      policy: reject
+                      subdomain_policy: reject
+                      pct: null
+                      rua: []
+                      ruf: []
+                      issues: []
+                    dkim:
+                      found: false
+                      selectors_checked:
+                        - google
+                        - resend
+                      selectors_found: []
+                      wildcard_filtered_selectors:
+                        - google
+                        - resend
+                    txt_records: []
+                  rdap:
+                    domain: example.com
+                    tld: com
+                    rdap_server: 'https://rdap.verisign.com/com/v1/'
+                    handle: 2336799_DOMAIN_COM-VRSN
+                    registrar: RESERVED-Internet Assigned Numbers Authority
+                    created_at: '1995-08-14T04:00:00.000Z'
+                    updated_at: '2026-08-14T08:01:43.000Z'
+                    expires_at: '2027-08-13T04:00:00.000Z'
+                    domain_age_days: 11447
+                    days_until_expiry: 240
+                    nameservers:
+                      - elliott.ns.cloudflare.com
+                      - hera.ns.cloudflare.com
+                    dnssec_enabled: true
+                    status_flags:
+                      - client_delete_prohibited
+                      - client_transfer_prohibited
+                      - client_update_prohibited
+                    is_newly_registered: false
+                    is_expiring_soon: false
+                    is_expired: false
+                  tech_stack:
+                    domain: example.com
+                    http_status: 200
+                    final_url: 'https://example.com/'
+                    redirect_chain:
+                      - 'https://example.com/'
+                    title: Example Domain
+                    favicon: 'https://example.com/favicon.ico'
+                    meta_generator: null
+                    content_type: 'text/html; charset=utf-8'
+                    html_truncated: false
+                    cname_chain: []
+                    ssl:
+                      https_reachable: true
+                      final_protocol: https
+                      hsts: false
+                      hsts_max_age: null
+                      hsts_include_subdomains: false
+                      hsts_preload: false
+                      certificate:
+                        issuer: SSL.com
+                        issuer_dn: 'C=US, O=SSL Corporation, CN=Cloudflare TLS Issuing ECC CA 3'
+                        san:
+                          - '*.example.com'
+                          - example.com
+                        not_before: '2026-11-24T23:48:34.000Z'
+                        not_after: '2027-02-22T23:53:08.000Z'
+                        days_until_expiry: 68
+                        revoked: false
+                        source: certspotter_ct
+                    technologies:
+                      cdn_waf:
+                        - Cloudflare
+                      hosting_platform: []
+                      cms_framework: []
+                      analytics_marketing: []
+                    evidence:
+                      Cloudflare:
+                        - 'header: cf-ray'
+                        - 'header: server'
+                  partial_errors: {}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+
+components:
+  securitySchemes:
+    RapidApiProxySecret:
+      type: apiKey
+      in: header
+      name: x-rapidapi-proxy-secret
+      description: |
+        Required in production. Must match the `RAPIDAPI_PROXY_SECRET` configured
+        on the Worker. Validation is skipped when `ENVIRONMENT=development`.
+        RapidAPI injects this header automatically for proxied requests.
+
+  parameters:
+    Domain:
+      name: domain
+      in: query
+      required: true
+      description: |
+        Domain, subdomain, full URL, or email address. Input is normalized to the
+        registrable root domain. Examples: `example.com`, `api.example.co.id`,
+        `https://www.example.com/about`, `user@example.com`.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 2048
+      example: example.com
+
+    DkimSelector:
+      name: dkim_selector
+      in: query
+      required: false
+      description: |
+        Up to five DKIM selectors separated by commas. Selector names may contain
+        letters, digits, hyphens, and underscores (1–63 characters each).
+      schema:
+        type: string
+        maxLength: 400
+        pattern: '^[a-zA-Z0-9](?:[a-zA-Z0-9_-]{0,61}[a-zA-Z0-9])?(?:,[a-zA-Z0-9](?:[a-zA-Z0-9_-]{0,61}[a-zA-Z0-9])?){0,4}$'
+      example: google,resend
+
+  responses:
+    BadRequest:
+      description: Invalid or missing query parameter.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            success: false
+            error:
+              code: INVALID_QUERY
+              message: Invalid query parameters
+              details:
+                - path: domain
+                  message: 'Invalid input: expected string, received undefined'
+    Unauthorized:
+      description: Missing or invalid RapidAPI proxy secret.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            success: false
+            error:
+              code: UNAUTHORIZED
+              message: Missing or invalid x-rapidapi-proxy-secret header
+    NotFound:
+      description: Domain has no RDAP record.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            success: false
+            error:
+              code: DOMAIN_NOT_FOUND
+              message: No RDAP record found for nonexistent-domain-xyz-98765.com
+              details:
+                domain: nonexistent-domain-xyz-98765.com
+                rdap_server: 'https://rdap.verisign.com/com/v1/'
+    UnprocessableEntity:
+      description: |
+        Target blocked by SSRF protection, unsupported RDAP TLD, or a website
+        domain with no A/AAAA records.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            ssrfBlocked:
+              summary: Private or local IP target
+              value:
+                success: false
+                error:
+                  code: SSRF_BLOCKED
+                  message: Target resolves to a private/reserved IPv4 address
+                  details:
+                    hostname: localtest.me
+                    ip: 127.0.0.1
+            unsupportedTld:
+              summary: TLD without RDAP
+              value:
+                success: false
+                error:
+                  code: RDAP_UNSUPPORTED_TLD
+                  message: RDAP is not available for the .io TLD
+                  details:
+                    tld: io
+            unresolvableDomain:
+              summary: Domain without A/AAAA records
+              value:
+                success: false
+                error:
+                  code: UNRESOLVABLE_DOMAIN
+                  message: Domain example.id has no A/AAAA records to fetch
+                  details:
+                    hostname: example.id
+    InternalError:
+      description: Unexpected server error.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            success: false
+            error:
+              code: INTERNAL_ERROR
+              message: Internal Server Error
+    BadGateway:
+      description: Upstream DNS, RDAP, or website fetch failure.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            dnsUpstream:
+              summary: DNS upstream failure
+              value:
+                success: false
+                error:
+                  code: DNS_UPSTREAM_ERROR
+                  message: DNS query for example.com (MX) failed
+            rdapRateLimited:
+              summary: RDAP rate limit
+              value:
+                success: false
+                error:
+                  code: RDAP_RATE_LIMITED
+                  message: RDAP registry rate limit reached; try again later
+            targetUnreachable:
+              summary: Website unreachable
+              value:
+                success: false
+                error:
+                  code: TARGET_UNREACHABLE
+                  message: 'Failed to fetch target website: ...'
+                  details:
+                    url: 'https://example.com/'
+            allLookupsFailed:
+              summary: Every enrichment lookup failed
+              value:
+                success: false
+                error:
+                  code: ALL_LOOKUPS_FAILED
+                  message: All enrichment lookups failed
+                  details:
+                    email_intel:
+                      status: 502
+                      code: DNS_UPSTREAM_ERROR
+                      message: DNS query for invalid.invalid (MX) failed
+                    rdap:
+                      status: 422
+                      code: RDAP_UNSUPPORTED_TLD
+                      message: RDAP is not available for the .invalid TLD
+                      details:
+                        tld: invalid
+                    tech_stack:
+                      status: 422
+                      code: UNRESOLVABLE_DOMAIN
+                      message: Domain invalid.invalid has no A/AAAA records to fetch
+                      details:
+                        hostname: invalid.invalid
+    GatewayTimeout:
+      description: Upstream DNS, RDAP, or website fetch timed out.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            dnsTimeout:
+              summary: DNS timeout
+              value:
+                success: false
+                error:
+                  code: DNS_TIMEOUT
+                  message: DNS query for example.com (MX) timed out
+            rdapTimeout:
+              summary: RDAP timeout
+              value:
+                success: false
+                error:
+                  code: RDAP_TIMEOUT
+                  message: RDAP lookup for example.com timed out
+                  details:
+                    rdap_server: 'https://rdap.verisign.com/com/v1/'
+            targetTimeout:
+              summary: Website timeout
+              value:
+                success: false
+                error:
+                  code: TARGET_TIMEOUT
+                  message: Website fetch timed out
+                  details:
+                    timeout_ms: 4200
+
+  schemas:
+    SuccessEnvelope:
+      type: object
+      required:
+        - success
+      properties:
+        success:
+          type: boolean
+          enum: [true]
+          description: Always `true` for successful responses.
+
+    ErrorResponse:
+      type: object
+      required:
+        - success
+        - error
+      properties:
+        success:
+          type: boolean
+          enum: [false]
+          description: Always `false` for error responses.
+        error:
+          $ref: '#/components/schemas/ErrorDetail'
+
+    ErrorDetail:
+      type: object
+      required:
+        - code
+        - message
+      properties:
+        code:
+          type: string
+          description: Machine-readable error code.
+          example: INVALID_QUERY
+        message:
+          type: string
+          description: Human-readable error message.
+          example: Invalid query parameters
+        details:
+          description: Optional context such as invalid fields or blocked hosts.
+
+    PartialError:
+      type: object
+      required:
+        - status
+        - code
+        - message
+      properties:
+        status:
+          type: integer
+          description: HTTP status of the failed lookup.
+          example: 422
+        code:
+          type: string
+          example: UNRESOLVABLE_DOMAIN
+        message:
+          type: string
+          example: Domain example.id has no A/AAAA records to fetch
+        details:
+          description: Optional error context from the failed lookup.
+
+    MxRecord:
+      type: object
+      required:
+        - priority
+        - host
+      properties:
+        priority:
+          type: integer
+          example: 1
+        host:
+          type: string
+          example: aspmx.l.google.com
+
+    ProviderDetection:
+      type: object
+      required:
+        - name
+        - confidence
+        - score
+        - evidence
+      properties:
+        name:
+          type: string
+          example: Google Workspace
+        confidence:
+          type: string
+          enum: [high, medium, low]
+        score:
+          type: integer
+          minimum: 0
+          example: 105
+        evidence:
+          type: array
+          items:
+            type: string
+          example:
+            - 'mx: aspmx.l.google.com'
+            - 'spf include: _spf.google.com'
+
+    ProviderInfo:
+      type: object
+      required:
+        - primary
+        - confidence
+        - detected
+      properties:
+        primary:
+          type: string
+          nullable: true
+          example: Google Workspace
+        confidence:
+          type: string
+          nullable: true
+          enum: [high, medium, low, null]
+        detected:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProviderDetection'
+
+    SpfIncludeChainEntry:
+      type: object
+      required:
+        - domain
+        - status
+        - policy
+        - includes
+      properties:
+        domain:
+          type: string
+          example: _spf.google.com
+        status:
+          type: string
+          enum: [ok, no_spf, error]
+        policy:
+          type: string
+          nullable: true
+          example: '~all'
+        includes:
+          type: array
+          items:
+            type: string
+
+    SpfInfo:
+      type: object
+      required:
+        - present
+        - raw
+        - valid
+        - policy
+        - includes
+        - redirect
+        - lookup_count
+        - include_chain
+        - issues
+      properties:
+        present:
+          type: boolean
+        raw:
+          type: string
+          nullable: true
+          example: 'v=spf1 include:_spf.google.com ~all'
+        valid:
+          type: boolean
+        policy:
+          type: string
+          nullable: true
+          description: SPF qualifier on the `all` mechanism.
+          enum: ['-all', '~all', '?all', '+all', null]
+        includes:
+          type: array
+          items:
+            type: string
+        redirect:
+          type: string
+          nullable: true
+        lookup_count:
+          type: integer
+          example: 1
+        include_chain:
+          type: array
+          items:
+            $ref: '#/components/schemas/SpfIncludeChainEntry'
+        issues:
+          type: array
+          items:
+            type: string
+
+    DmarcInfo:
+      type: object
+      required:
+        - present
+        - raw
+        - valid
+        - policy
+        - subdomain_policy
+        - pct
+        - rua
+        - ruf
+        - issues
+      properties:
+        present:
+          type: boolean
+        raw:
+          type: string
+          nullable: true
+        valid:
+          type: boolean
+        policy:
+          type: string
+          nullable: true
+          enum: [reject, quarantine, none, null]
+        subdomain_policy:
+          type: string
+          nullable: true
+          enum: [reject, quarantine, none, null]
+        pct:
+          type: integer
+          nullable: true
+          minimum: 0
+          maximum: 100
+        rua:
+          type: array
+          items:
+            type: string
+        ruf:
+          type: array
+          items:
+            type: string
+        issues:
+          type: array
+          items:
+            type: string
+
+    DkimSelectorFound:
+      type: object
+      required:
+        - selector
+        - record
+        - key_present
+        - cname_targets
+      properties:
+        selector:
+          type: string
+          example: resend
+        record:
+          type: string
+          nullable: true
+        key_present:
+          type: boolean
+        cname_targets:
+          type: array
+          items:
+            type: string
+
+    DkimInfo:
+      type: object
+      required:
+        - found
+        - selectors_checked
+        - selectors_found
+        - wildcard_filtered_selectors
+      properties:
+        found:
+          type: boolean
+        selectors_checked:
+          type: array
+          items:
+            type: string
+        selectors_found:
+          type: array
+          items:
+            $ref: '#/components/schemas/DkimSelectorFound'
+        wildcard_filtered_selectors:
+          type: array
+          items:
+            type: string
+
+    EmailIntelPayload:
+      type: object
+      required:
+        - domain
+        - wildcard_dns
+        - is_free_provider
+        - is_disposable
+        - email_forwarder
+        - risk
+        - has_valid_mx
+        - is_deliverable_ready
+        - deliverability_score
+        - deliverability_issues
+        - mx_host
+        - mx_ip
+        - mx_info
+        - last_changed_at
+        - provider
+        - mx
+        - spf
+        - dmarc
+        - dkim
+        - txt_records
+      properties:
+        domain:
+          type: string
+          example: example.com
+        wildcard_dns:
+          type: boolean
+        is_free_provider:
+          type: boolean
+        is_disposable:
+          type: boolean
+        email_forwarder:
+          type: boolean
+          description: True when MX points to an email forwarding or alias relay service.
+        risk:
+          type: integer
+          minimum: 0
+          maximum: 100
+          description: Risk score. Higher means riskier.
+        has_valid_mx:
+          type: boolean
+        is_deliverable_ready:
+          type: boolean
+        deliverability_score:
+          type: integer
+          minimum: 0
+          maximum: 100
+        deliverability_issues:
+          type: array
+          items:
+            type: string
+        mx_host:
+          type: string
+          nullable: true
+          description: MX host with the lowest priority.
+        mx_ip:
+          type: string
+          nullable: true
+          description: First IPv4 address of the primary MX host, falling back to IPv6.
+        mx_info:
+          type: string
+          nullable: true
+        last_changed_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: RDAP "last changed" event.
+        provider:
+          $ref: '#/components/schemas/ProviderInfo'
+        mx:
+          type: object
+          required:
+            - records
+            - null_mx
+          properties:
+            records:
+              type: array
+              items:
+                $ref: '#/components/schemas/MxRecord'
+            null_mx:
+              type: boolean
+        spf:
+          $ref: '#/components/schemas/SpfInfo'
+        dmarc:
+          $ref: '#/components/schemas/DmarcInfo'
+        dkim:
+          $ref: '#/components/schemas/DkimInfo'
+        txt_records:
+          type: array
+          items:
+            type: string
+
+    EmailIntelData:
+      allOf:
+        - $ref: '#/components/schemas/EmailIntelPayload'
+        - type: object
+          required:
+            - input
+          properties:
+            input:
+              type: string
+              description: Original user input.
+              example: example.com
+
+    EmailIntelResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          required:
+            - data
+          properties:
+            data:
+              $ref: '#/components/schemas/EmailIntelData'
+
+    RdapPayload:
+      type: object
+      required:
+        - domain
+        - tld
+        - rdap_server
+        - handle
+        - registrar
+        - created_at
+        - updated_at
+        - expires_at
+        - domain_age_days
+        - days_until_expiry
+        - nameservers
+        - dnssec_enabled
+        - status_flags
+        - is_newly_registered
+        - is_expiring_soon
+        - is_expired
+      properties:
+        domain:
+          type: string
+          example: example.id
+        tld:
+          type: string
+          example: id
+        rdap_server:
+          type: string
+          format: uri
+          example: 'https://rdap.pandi.id/rdap/'
+        handle:
+          type: string
+          nullable: true
+        registrar:
+          type: string
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+          nullable: true
+        updated_at:
+          type: string
+          format: date-time
+          nullable: true
+        expires_at:
+          type: string
+          format: date-time
+          nullable: true
+        domain_age_days:
+          type: integer
+          nullable: true
+        days_until_expiry:
+          type: integer
+          nullable: true
+        nameservers:
+          type: array
+          items:
+            type: string
+        dnssec_enabled:
+          type: boolean
+          nullable: true
+        status_flags:
+          type: array
+          items:
+            type: string
+        is_newly_registered:
+          type: boolean
+          nullable: true
+        is_expiring_soon:
+          type: boolean
+          nullable: true
+        is_expired:
+          type: boolean
+          nullable: true
+
+    RdapData:
+      allOf:
+        - $ref: '#/components/schemas/RdapPayload'
+        - type: object
+          required:
+            - input
+          properties:
+            input:
+              type: string
+              description: Original user input.
+              example: example.id
+
+    RdapResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          required:
+            - data
+          properties:
+            data:
+              $ref: '#/components/schemas/RdapData'
+
+    CertificateInfo:
+      type: object
+      required:
+        - issuer
+        - issuer_dn
+        - san
+        - not_before
+        - not_after
+        - days_until_expiry
+        - revoked
+        - source
+      properties:
+        issuer:
+          type: string
+          nullable: true
+        issuer_dn:
+          type: string
+          nullable: true
+        san:
+          type: array
+          items:
+            type: string
+        not_before:
+          type: string
+          format: date-time
+          nullable: true
+        not_after:
+          type: string
+          format: date-time
+          nullable: true
+        days_until_expiry:
+          type: integer
+          nullable: true
+        revoked:
+          type: boolean
+          nullable: true
+        source:
+          type: string
+          enum: [certspotter_ct]
+
+    SslInfo:
+      type: object
+      required:
+        - https_reachable
+        - final_protocol
+        - hsts
+        - hsts_max_age
+        - hsts_include_subdomains
+        - hsts_preload
+        - certificate
+      properties:
+        https_reachable:
+          type: boolean
+        final_protocol:
+          type: string
+          enum: [http, https]
+        hsts:
+          type: boolean
+        hsts_max_age:
+          type: integer
+          nullable: true
+        hsts_include_subdomains:
+          type: boolean
+        hsts_preload:
+          type: boolean
+        certificate:
+          type: object
+          allOf:
+            - $ref: '#/components/schemas/CertificateInfo'
+          nullable: true
+          description: Null when CertSpotter data is unavailable.
+
+    Technologies:
+      type: object
+      required:
+        - cdn_waf
+        - hosting_platform
+        - cms_framework
+        - analytics_marketing
+      properties:
+        cdn_waf:
+          type: array
+          items:
+            type: string
+        hosting_platform:
+          type: array
+          items:
+            type: string
+        cms_framework:
+          type: array
+          items:
+            type: string
+        analytics_marketing:
+          type: array
+          items:
+            type: string
+
+    TechStackPayload:
+      type: object
+      required:
+        - domain
+        - http_status
+        - final_url
+        - redirect_chain
+        - title
+        - favicon
+        - meta_generator
+        - content_type
+        - html_truncated
+        - cname_chain
+        - ssl
+        - technologies
+        - evidence
+      properties:
+        domain:
+          type: string
+          example: vercel.com
+        http_status:
+          type: integer
+          example: 200
+        final_url:
+          type: string
+          format: uri
+        redirect_chain:
+          type: array
+          items:
+            type: string
+            format: uri
+        title:
+          type: string
+          nullable: true
+        favicon:
+          type: string
+          description: Favicon URL, or an empty string when it cannot be resolved.
+        meta_generator:
+          type: string
+          nullable: true
+        content_type:
+          type: string
+          nullable: true
+        html_truncated:
+          type: boolean
+        cname_chain:
+          type: array
+          items:
+            type: string
+        ssl:
+          $ref: '#/components/schemas/SslInfo'
+        technologies:
+          $ref: '#/components/schemas/Technologies'
+        evidence:
+          type: object
+          description: Map of technology name to detection evidence.
+          additionalProperties:
+            type: array
+            items:
+              type: string
+
+    TechStackData:
+      allOf:
+        - $ref: '#/components/schemas/TechStackPayload'
+        - type: object
+          required:
+            - input
+          properties:
+            input:
+              type: string
+              description: Original user input.
+              example: vercel.com
+
+    TechStackResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          required:
+            - data
+          properties:
+            data:
+              $ref: '#/components/schemas/TechStackData'
+
+    EnrichData:
+      type: object
+      required:
+        - input
+        - domain
+        - email_intel
+        - rdap
+        - tech_stack
+        - partial_errors
+      properties:
+        input:
+          type: string
+          description: Original user input.
+          example: example.com
+        domain:
+          type: string
+          example: example.com
+        email_intel:
+          type: object
+          allOf:
+            - $ref: '#/components/schemas/EmailIntelPayload'
+          nullable: true
+          description: Null when the email lookup failed.
+        rdap:
+          type: object
+          allOf:
+            - $ref: '#/components/schemas/RdapPayload'
+          nullable: true
+          description: Null when the RDAP lookup failed.
+        tech_stack:
+          type: object
+          allOf:
+            - $ref: '#/components/schemas/TechStackPayload'
+          nullable: true
+          description: Null when the tech stack lookup failed.
+        partial_errors:
+          type: object
+          description: Map of failed lookup names to their errors. Empty when all succeed.
+          additionalProperties:
+            $ref: '#/components/schemas/PartialError'
+
+    EnrichResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          required:
+            - data
+          properties:
+            data:
+              $ref: '#/components/schemas/EnrichData'

@@ -3,6 +3,7 @@ import { cors } from 'hono/cors'
 import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import { AppError } from './lib/errors'
 import { rapidApiProxyGuard } from './middleware/rapidapi'
+import docs from './routes/docs'
 import v1 from './routes/v1'
 import type { AppEnv } from './types'
 
@@ -26,6 +27,7 @@ app.get('/', (c) => {
       name: c.env.APP_NAME,
       message: 'Domain intelligence REST API for email, RDAP, and website tech stack lookups',
       version: 'v1',
+      docs: 'GET /dock',
       endpoints: {
         email_intel: 'GET /v1/domain/email-intel?domain=example.com[&dkim_selector=...]',
         rdap: 'GET /v1/domain/rdap?domain=example.com',
@@ -47,6 +49,8 @@ app.get('/health', (c) => {
 })
 
 app.route('/v1', v1)
+app.route('/dock', docs)
+app.get('/docs', (c) => c.redirect('/dock', 302))
 
 app.notFound((c) => {
   return c.json(

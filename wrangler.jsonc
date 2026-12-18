@@ -4,6 +4,14 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-12-17",
   "minify": true,
+  // File dokumentasi Markdown diimpor sebagai modul teks (Text) oleh Worker.
+  "rules": [
+    {
+      "type": "Text",
+      "globs": ["**/*.md"],
+      "fallthrough": true
+    }
+  ],
   "observability": {
     "enabled": true
   },
